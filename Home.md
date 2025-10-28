@@ -1,4 +1,3 @@
-
 # Zue: A High-Performance Log-Structured Storage Engine
 
 Zue is a high-performance, log-structured storage engine written in Zig. It is inspired by Apache Kafka and designed for scenarios requiring high-throughput writes and efficient reads.
@@ -11,6 +10,17 @@ Zue is a high-performance, log-structured storage engine written in Zig. It is i
 *   **Data Integrity**: Multi-layered CRC32 checksums at the record, index, and segment levels ensure data integrity.
 *   **Configurable**: Segment size, index granularity, and other parameters are configurable to suit different workloads.
 *   **Benchmarking Suite**: Includes a comprehensive benchmarking suite to measure performance and a Python script to visualize the results.
+
+## Project Structure
+
+The project is organized into the following main components:
+
+*   `src/log/log.zig`: The top-level module that manages the entire log, including segment rotation and offset management.
+*   `src/log/segment.zig`: Manages individual log segments, each consisting of a `.log` file for data and a `.index` file for the sparse index.
+*   `src/log/log_index.zig`: Implements the sparse index for fast lookups within a segment.
+*   `src/log/record.zig`: Defines the record format and handles serialization/deserialization with CRC32 validation.
+*   `src/bench.zig`: The benchmarking suite for performance testing.
+*   `plot_benchmarks.py`: A Python script for plotting the benchmark results.
 
 ## Getting Started
 
@@ -28,28 +38,18 @@ To build the project and run the tests, use the following command:
 zig build test --summary all
 ```
 
-### Running the Benchmarks
+## Benchmarking
 
-To run the performance benchmarks, use the following command:
-
-```bash
-zig build bench
-```
-
-The benchmark results will be saved in the `/tmp/zue_bench_results/` directory.
-
-### Plotting the Benchmark Results
-
-To plot the benchmark results, first install the required Python dependencies:
+Zue includes a comprehensive benchmarking suite. A convenience script is provided to run the benchmarks and generate the plots in one step:
 
 ```bash
-pip3 install -r requirements.txt
+./run_benchmarks_and_plot.sh
 ```
 
-Then, run the plotting script:
+This will save the benchmark data to `/tmp/zue_bench_results/` and the plots to the `benchmark_plots/` directory.
+
+To remove the generated benchmark data and plots, you can use the `clean_bench.sh` script:
 
 ```bash
-python3 plot_benchmarks.py
+./clean_bench.sh
 ```
-
-The plots will be saved in the `benchmark_plots/` directory.
