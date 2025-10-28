@@ -1,58 +1,49 @@
+# Configuration Guide
 
-# Configuration
-
-Zue's log system can be configured to suit different workloads and performance requirements. The main configuration is done through the `LogConfig` and `SegmentConfig` structs.
+This document explains how to configure the Zue log system. The primary configuration is done via the `LogConfig` and `SegmentConfig` structs in `src/log/log.zig`.
 
 ## `LogConfig`
 
-The `LogConfig` struct is the top-level configuration for the log. It contains the following fields:
+This is the top-level configuration struct.
 
-*   `segment_config`: A `SegmentConfig` struct that defines the configuration for individual segments.
-*   `initial_offset`: The initial offset of the log.
+*   `segment_config: SegmentConfig`: Defines the configuration for all segments created by this log.
+*   `initial_offset: u64`: Sets the starting offset for the very first segment. Defaults to `0`.
 
 ## `SegmentConfig`
 
-The `SegmentConfig` struct defines the configuration for individual segments. It contains the following fields:
+This struct configures the properties of individual segments.
 
-*   `log_config`: An `OnDiskLogConfig` struct that defines the configuration for the log file.
-*   `index_config`: An `OnDiskIndexConfig` struct that defines the configuration for the index file.
+### `log_config: OnDiskLogConfig`
 
-### `OnDiskLogConfig`
+*   `log_file_max_size_bytes: u64`: The maximum size of a segment's `.log` file. When this size is reached, the segment is rolled over. 
+    *   **Implications**: A larger size results in fewer, larger segment files, which can reduce file management overhead. A smaller size allows for more granular data retention and faster cleanup, but may result in a larger number of open file handles.
 
-*   `log_file_max_size_bytes`: The maximum size of the log file in bytes.
-*   `key_max_size_bytes`: The maximum size of a record key in bytes.
-*   `key_min_size_bytes`: The minimum size of a record key in bytes.
-*   `value_max_size_bytes`: The maximum size of a record value in bytes.
-*   `value_min_size_bytes`: The minimum size of a record value in bytes.
+*   `key_max_size_bytes: u64`, `value_max_size_bytes: u64`: These set hard limits on the size of record keys and values. Writes exceeding these limits will fail.
 
-### `OnDiskIndexConfig`
+### `index_config: OnDiskIndexConfig`
 
-*   `index_file_max_size_bytes`: The maximum size of the index file in bytes.
-*   `bytes_per_index`: The number of bytes of log data between each index entry. This controls the granularity of the sparse index.
+*   `index_file_max_size_bytes: u64`: The maximum size of a segment's `.index` file. This, along with the 12-byte size of each index entry, determines the maximum number of index entries per segment.
 
-## Default Configuration
-
-Zue provides a default configuration that is suitable for general use cases. The default values are:
-
-*   `log_file_max_size_bytes`: 1 GB
-*   `index_file_max_size_bytes`: 10 MB
-*   `bytes_per_index`: 4 KB
+*   `bytes_per_index: u64`: This is the most critical parameter for tuning read performance versus memory/disk usage.
+    *   **Description**: It controls the density of the sparse index. An index entry is created approximately every `bytes_per_index` bytes written to the log.
+    *   **Implications**:
+        *   A **smaller value** (e.g., `4096`) creates a more dense index. This increases the size of the `.index` file and memory usage, but reduces read latency because the system needs to scan less data to find a record.
+        *   A **larger value** (e.g., `16384`) creates a more sparse index. This reduces the size of the `.index` file and memory usage, but increases read latency because the system may need to scan more data on average.
 
 ## Example Configuration
 
-Here is an example of how to create a custom configuration:
+This example configures the log for a high-throughput scenario with small records, where read latency is less critical than minimizing index size.
 
 ```zig
 const log_config = LogConfig{
     .segment_config = SegmentConfig{
         .log_config = OnDiskLog.OnDiskLogConfig{
-            .log_file_max_size_bytes = 512 * 1024 * 1024, // 512 MB
+            .log_file_max_size_bytes = 1024 * 1024 * 1024, // 1 GB segments
         },
         .index_config = LogIndex.OnDiskIndexConfig{
-            .index_file_max_size_bytes = 5 * 1024 * 1024, // 5 MB
-            .bytes_per_index = 8 * 1024, // 8 KB
+            .index_file_max_size_bytes = 5 * 1024 * 1024, // 5 MB index
+            .bytes_per_index = 16384, // 16 KB between index entries
         },
     },
-    .initial_offset = 1000,
 };
 ```
