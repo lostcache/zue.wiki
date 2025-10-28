@@ -11,17 +11,6 @@ Zue is a high-performance, log-structured storage engine written in Zig. It is i
 *   **Configurable**: Segment size, index granularity, and other parameters are configurable to suit different workloads.
 *   **Benchmarking Suite**: Includes a comprehensive benchmarking suite to measure performance and a Python script to visualize the results.
 
-## Project Structure
-
-The project is organized into the following main components:
-
-*   `src/log/log.zig`: The top-level module that manages the entire log, including segment rotation and offset management.
-*   `src/log/segment.zig`: Manages individual log segments, each consisting of a `.log` file for data and a `.index` file for the sparse index.
-*   `src/log/log_index.zig`: Implements the sparse index for fast lookups within a segment.
-*   `src/log/record.zig`: Defines the record format and handles serialization/deserialization with CRC32 validation.
-*   `src/bench.zig`: The benchmarking suite for performance testing.
-*   `plot_benchmarks.py`: A Python script for plotting the benchmark results.
-
 ## Getting Started
 
 ### Prerequisites
