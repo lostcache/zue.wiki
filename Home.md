@@ -1,50 +1,66 @@
+# Zue
 
-# Zue Storage Engine
+Zue is a distributed, replicated log storage system written in Zig. It provides high write throughput, tunable read performance, and strong consistency through quorum-based replication.
 
-Zue is a log-structured storage engine written in Zig, designed for high write throughput and configurable read latency. 
+## Key Features
 
-## Project Goals
+*   **High Write Throughput**: Sequential append-only writes with O(1) complexity
+*   **Memory-Mapped I/O**: Uses mmap for optimized disk access
+*   **Distributed Replication**: Leader-follower replication with quorum-based commits
+*   **Data Integrity**: CRC32 checksums on records and index entries
+*   **Tunable Performance**: Configurable sparse indexing to balance read latency and memory usage
+*   **Event-Driven Architecture**: Poll-based event loop for handling multiple concurrent connections
 
-*   **High Write Throughput**: Achieve O(1) write performance by using a sequential, append-only log structure.
-*   **Data Integrity**: Prevent data loss and corruption through multi-layered CRC32 checksums.
-*   **Tunable Read Performance**: Allow users to balance read latency and memory usage via a configurable sparse index.
-*   **Operational Simplicity**: The segmented log design simplifies data retention and cleanup.
+## Architecture
 
-## Core Concepts
+*   **Log-Structured Storage**: Sequential writes to segmented log files
+*   **Sparse Indexing**: Configurable index density for memory/speed tradeoffs
+*   **Segmentation**: Log divided into segments with independent `.log` and `.index` files
+*   **Replication**: Raft-style quorum replication with ISR (In-Sync Replica) tracking
+*   **Network Protocol**: Binary protocol with length-prefixed messages
 
-*   **Log-Structured Design**: All data is written sequentially to a log file, which is optimal for most storage hardware.
-*   **Segmented Log**: The log is partitioned into segments, each with its own log and index file. This allows for efficient, file-level cleanup.
-*   **Sparse Indexing**: Instead of indexing every record, an index entry is created at configurable intervals. This minimizes the index's memory and disk footprint.
-
-For a detailed technical breakdown, see the [Log System Architecture](wiki/Log-System-Architecture.md).
+See [Architecture](Architecture.md) for technical details.
 
 ## Getting Started
 
 ### Prerequisites
 
 *   Zig 0.15.1 or later
-*   Python 3.7+ (for benchmarking plots)
+*   Python 3.7+ (for benchmark visualization)
 
-### Building and Testing
-
-To build the project and run all unit tests:
+### Build and Test
 
 ```bash
+# Run all tests
 zig build test --summary all
+
+# Run integration tests
+zig build integration-test
+
+# Run replication tests
+zig build replication-test
 ```
 
-## Benchmarking
-
-A convenience script is provided to run the benchmarks and generate plots:
+### Run Benchmarks
 
 ```bash
 ./run_benchmarks_and_plot.sh
 ```
 
-This script runs the `zig build bench` command, installs Python dependencies, and executes the `plot_benchmarks.py` script. Benchmark data is stored in `/tmp/zue_bench_results/`, and plots are in `benchmark_plots/`.
+Results are written to `/tmp/zue_bench_results/` with plots in `benchmark_plots/`.
 
-To clean up the benchmark artifacts:
-
+Clean up:
 ```bash
 ./clean_bench.sh
 ```
+
+## Configuration
+
+See [Configurations](Configurations.md) for log and cluster configuration options.
+
+## Documentation
+
+*   [Architecture](Architecture.md) - System design and components
+*   [Network Layer](Network-Layer-Arch.md) - Protocol and networking details
+*   [Configurations](Configurations.md) - Configuration reference
+*   [Benchmarking](Benchmarking.md) - Performance testing guide

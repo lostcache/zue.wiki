@@ -1,143 +1,132 @@
-# Zue Network Layer
+# Network Layer
 
 ## Protocol
 
-**Wire format:** `[length:u32][type:u8][payload]` (little-endian)
-- Length = size of type+payload (NOT including the 4-byte length prefix)
+**Wire Format:** `[length:u32][type:u8][payload]` (little-endian)
+- `length` = size of type + payload (excludes 4-byte length prefix)
 - MAX_MESSAGE_SIZE = 10MB
 
-**Message types:**
-```zig
-append_request  = 0x01  // Record -> u64 offset
-append_response = 0x02
-read_request    = 0x03  // u64 offset -> Record
-read_response   = 0x04
-error_response  = 0xFF
+### Client-Server Messages
+
+```
+append_request  = 0x01  // Client appends record
+append_response = 0x02  // Server returns offset
+read_request    = 0x03  // Client reads by offset
+read_response   = 0x04  // Server returns record
+error_response  = 0xFF  // Server reports error
 ```
 
-**Error codes:**
-```zig
-unknown            = 0x00
-invalid_offset     = 0x01
-record_not_found   = 0x02
-io_error           = 0x03
-serialization_error= 0x04
-invalid_message    = 0x05
-log_full           = 0x06
+### Replication Messages
+
+```
+replicate_request  = 0x10  // Leader -> Follower (batch of entries)
+replicate_response = 0x11  // Follower -> Leader (ack/nack)
+heartbeat_request  = 0x20  // Leader -> Follower (health check)
+heartbeat_response = 0x21  // Follower -> Leader (status)
 ```
 
-## Architecture
+### Error Codes
 
-### Server (`server.zig`)
-- **Single-threaded, blocking**
-- Accepts one connection → handles in `while(true)` loop → waits for client disconnect → accepts next
-- **ONE client at a time only**
-- Buffer size: 64KB (65536 bytes)
+```
+unknown             = 0x00
+invalid_offset      = 0x01
+record_not_found    = 0x02
+io_error            = 0x03
+serialization_error = 0x04
+invalid_message     = 0x05
+log_full            = 0x06
+not_leader          = 0x10  // Write to follower rejected
+quorum_failed       = 0x11  // Insufficient acks
+replication_timeout = 0x12  // Follower timeout
+offset_mismatch     = 0x13  // Gap detected
+insufficient_isr    = 0x14  // Too few in-sync replicas
+```
 
-### Client (`client.zig`)
-- Connects on-demand, manual disconnect
-- Buffer size: 64KB (65536 bytes)
+## Server Architecture
+
+### Event Loop
+Poll-based event loop with 100ms timeout handles:
+- Listener socket for new connections
+- Multiple client sockets for concurrent reads/writes
+- Timer events every 2 seconds (heartbeat, repair)
+
+Non-blocking I/O supports multiple concurrent clients.
+
+### Client
+- Manual connect/disconnect
+- 64KB buffer for messages
 - Not thread-safe
 
-### Protocol (`protocol.zig`)
-**Serialization:**
-- `serializeMessage(writer, msg, alloc)` - writes `[length][type][payload]`
-- `deserializeMessage(reader, alloc)` - reads `[length][type][payload]`
-- `deserializeMessageBody(reader, alloc)` - reads `[type][payload]` (no length prefix)
+## I/O Pattern
 
-## Network I/O Pattern
+**Manual syscalls** are used (Zig 0.15.1 buffered I/O has issues on macOS).
 
-**Why manual syscalls?** Zig 0.15.1 buffered network I/O broken on macOS.
-
-### Send Pattern
-```zig
-var buf: [65536]u8 = undefined;
-var stream = std.io.fixedBufferStream(&buf);
-try protocol.serializeMessage(stream.writer(), msg, alloc);
-_ = try std.posix.write(socket_handle, stream.getWritten());
+### Send
+```
+1. Serialize message to fixed buffer
+2. Write complete buffer via std.posix.write()
 ```
 
-### Receive Pattern
-```zig
-var buf: [65536]u8 = undefined;
-const body = try readCompleteMessage(socket_handle, &buf); // Returns [type][payload]
-var stream = std.io.fixedBufferStream(body);
-const msg = try protocol.deserializeMessageBody(stream.reader(), alloc);
+### Receive
+```
+1. Read 4-byte length prefix (loop handles partial reads)
+2. Read message body of specified length (loop handles partial reads)
+3. Deserialize from buffer
 ```
 
-### readCompleteMessage Implementation
-```zig
-fn readCompleteMessage(socket_handle, buffer: []u8) ![]u8 {
-    // Read 4-byte length prefix (loop handles partial reads)
-    var len_bytes: [4]u8 = undefined;
-    var read: usize = 0;
-    while (read < 4) {
-        const n = try std.posix.read(socket_handle, len_bytes[read..]);
-        if (n == 0) return error.EndOfStream;
-        read += n;
-    }
+TCP can deliver partial reads - always loop until full message received.
 
-    const msg_len = std.mem.readInt(u32, &len_bytes, .little);
-    if (msg_len > buffer.len) return error.MessageTooLarge;
+## Replication Protocol
 
-    // Read message body (loop handles partial reads)
-    read = 0;
-    while (read < msg_len) {
-        const n = try std.posix.read(socket_handle, buffer[read..msg_len]);
-        if (n == 0) return error.UnexpectedEndOfStream;
-        read += n;
-    }
+### Write Path (Leader)
+1. Client sends `append_request` to leader
+2. Leader assigns offset, appends to local log
+3. Leader sends `replicate_request` to all followers (parallel)
+4. Followers append entry, respond with `replicate_response`
+5. Leader waits for quorum acks (majority)
+6. Leader commits, sends `append_response` to client
 
-    return buffer[0..msg_len]; // Body WITHOUT length prefix
-}
+### Heartbeat
+- Leader sends `heartbeat_request` every 2 seconds
+- Includes `leader_commit` (followers advance commit index)
+- Followers respond with current offset
+- Leader detects lag and triggers repair if needed
+
+### Log Repair
+When follower offset mismatch detected:
+1. Leader sends batch of missing entries via `replicate_request`
+2. Follower validates and appends entries
+3. Process repeats until follower catches up
+4. Batch size configurable (`repair_batch_size`)
+
+### Inline Catch-up
+For small lags (≤ `inline_catchup_threshold` entries):
+- Leader streams entries inline during write
+- Prevents head-of-line blocking
+- Falls back to async repair for larger gaps
+
+## Concurrency Model
+
+**Event Loop:** Poll-based with multiple client support
+- Server handles multiple concurrent clients
+- Non-blocking I/O for all sockets
+- Timer-driven periodic tasks (heartbeat, repair)
+
+**Client Usage:**
+```
+var client = try Client.connect(host, port, allocator);
+defer client.disconnect();
+
+const offset = try client.append(record);
+const retrieved = try client.read(offset);
 ```
 
-**Critical:** TCP reads can be partial. Always loop until complete message received.
-
-## Single-Threaded Server Pattern
-
-**Correct usage:**
-```zig
-// Client 1
-var c1 = try Client.connect(...);
-try c1.append(...);
-c1.disconnect(); // MUST disconnect
-
-// Client 2 - can only connect AFTER c1 disconnected
-var c2 = try Client.connect(...);
-try c2.append(...);
-c2.disconnect();
-```
-
-**Wrong usage (will deadlock):**
-```zig
-var c1 = try Client.connect(...);
-var c2 = try Client.connect(...); // BLOCKS FOREVER - server still handling c1
-```
-
-## Integration Tests
-
-**Test infrastructure:**
-- `ServerProcess` wrapper manages server lifecycle
-- Each test gets unique temp dir + random port
-- Server stdout/stderr configurable (`.Ignore` default, `.Pipe` for debugging)
-- Proper cleanup via `defer`
-
-**Test categories:**
-1. Single connection tests - one client, multiple ops
-2. Sequential client tests - multiple clients, one at a time
-3. Buffer boundary tests - 50KB, 60KB records
-4. Error handling tests - invalid offsets, etc.
-
-**Buffer boundary tests added:**
-- 10KB record (original test)
-- 50KB record (comfortable headroom)
-- 60KB record (near 64KB limit with protocol overhead)
+Multiple clients can connect simultaneously.
 
 ## Memory Management
 
-**Deserialized records are heap-allocated:**
-```zig
+Records are heap-allocated and must be freed:
+```
 const record = try client.read(offset);
 defer {
     if (record.key) |k| allocator.free(k);
@@ -145,7 +134,19 @@ defer {
 }
 ```
 
-Always `defer` cleanup in loops/scopes.
+## Testing
+
+**Integration Tests:**
+- Spawn real server process
+- Test over TCP connections
+- Unique temp dirs and random ports per test
+- Tests cover multi-client scenarios, large records, error cases
+
+**Replication Tests:**
+- Multi-node cluster setup
+- Quorum commit verification
+- Follower failure scenarios
+- Log repair validation
 
 ## Limits
 
@@ -154,92 +155,44 @@ Always `defer` cleanup in loops/scopes.
 | MAX_MESSAGE_SIZE | 10 MB |
 | Client buffer | 64 KB |
 | Server buffer | 64 KB |
-| Max clients | 1 (single-threaded) |
-| Read timeout | None (blocks) |
-| Write timeout | None (blocks) |
+| Follower timeout | 5 seconds |
+| Heartbeat interval | 2 seconds (configurable) |
 
-**Why 64KB buffers?** Protocol overhead (length, type, key length, value length) ~20 bytes. 64KB buffer supports ~63KB payload comfortably.
+64KB buffers support ~63KB payloads after protocol overhead.
 
 ## Error Handling
 
-**Client errors:**
-```zig
-NotConnected        // Socket not initialized
-ServerError         // Server sent error_response
-UnexpectedResponse  // Wrong message type received
-ConnectionClosed    // Peer closed connection
-```
+**Client Errors:**
+- `NotConnected` - socket not initialized
+- `ServerError` - server sent error_response
+- `UnexpectedResponse` - wrong message type
+- `ConnectionClosed` - peer closed connection
 
-**Protocol errors:**
-```zig
-InvalidMessageType    // Unknown type byte
-InvalidMessageLength  // Length < 1
-MessageTooLarge       // Exceeds MAX_MESSAGE_SIZE
-UnexpectedEndOfStream // Socket closed mid-message
-SerializationError    // Failed to serialize
-DeserializationError  // Failed to deserialize
-```
+**Protocol Errors:**
+- `InvalidMessageType` - unknown type byte
+- `MessageTooLarge` - exceeds MAX_MESSAGE_SIZE
+- `UnexpectedEndOfStream` - socket closed mid-message
+- `SerializationError` / `DeserializationError`
 
-## Debugging
+**Replication Errors:**
+- `not_leader` - write attempted on follower
+- `quorum_failed` - insufficient acks from followers
+- `offset_mismatch` - gap in log detected
+- `insufficient_isr` - too few in-sync replicas
 
-**Enable server output in tests:**
-```zig
-const config = TestConfig{
-    .capture_server_output = true,
-};
-var server = try ServerProcess.init(allocator, config);
-```
-
-**Common issues:**
-- Client hangs → Check if another client already connected (single-threaded!)
-- MessageTooLarge → Record + overhead exceeds 64KB buffer
-- ConnectionResetByPeer → Server crashed or forcefully closed
-- EndOfStream → Client disconnected cleanly
-
-## API
+## API Overview
 
 **Client:**
-```zig
-Client.connect(host: []const u8, port: u16, alloc) !Client
-client.disconnect()
-client.append(record: Record) !u64
-client.read(offset: u64) !Record
-```
+- `connect()` / `disconnect()`
+- `append()` - returns offset
+- `read()` - returns record
 
 **Server:**
-```zig
-Server.init(config: ServerConfig, log: *Log, alloc) Server
-server.start() !void  // Blocks forever, handles connections
-server.stop()
-```
+- `init()` - standalone mode
+- `initWithCluster()` - clustered mode
+- `start()` - event loop (blocks)
+- `stop()` - cleanup
 
 **Record:**
-```zig
-Record {
-    key: ?[]const u8,    // Optional, caller must free
-    value: []const u8,   // Required, caller must free
-}
-```
-
-## Performance
-
-**Bottlenecks:**
-- Single-threaded = one request at a time
-- No connection pooling = new connection per test
-- 64KB buffer = hard limit on message size
-- Heap allocation for every record
-
-**Not optimized for:**
-- High concurrency (use multi-threaded server)
-- Large payloads >60KB (increase buffers or add streaming)
-- High throughput (add batching, pipelining)
-
-## Future Work
-
-- Multi-threaded server (thread pool)
-- Connection pooling
-- Async I/O (io_uring, epoll)
-- Larger buffers or dynamic allocation
-- Compression for large values
-- Request pipelining
-- TLS support
+- `key: ?[]const u8` - optional, heap-allocated
+- `value: []const u8` - required, heap-allocated

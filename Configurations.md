@@ -1,49 +1,125 @@
-# Configuration Guide
+# Configuration
 
-This document explains how to configure the Zue log system. The primary configuration is done via the `LogConfig` and `SegmentConfig` structs in `src/log/log.zig`.
+## Log Configuration
 
-## `LogConfig`
+### LogConfig
+Top-level log configuration.
 
-This is the top-level configuration struct.
+**Fields:**
+- `segment_config: SegmentConfig` - segment properties
+- `initial_offset: u64` - starting offset (default: 0)
 
-*   `segment_config: SegmentConfig`: Defines the configuration for all segments created by this log.
-*   `initial_offset: u64`: Sets the starting offset for the very first segment. Defaults to `0`.
+### SegmentConfig
+Controls segment behavior and file sizes.
 
-## `SegmentConfig`
+**Log File:**
+- `log_file_max_size_bytes` - max `.log` file size before rotation
+  - Larger: fewer files, less overhead
+  - Smaller: more granular retention
 
-This struct configures the properties of individual segments.
+**Index File:**
+- `index_file_max_size_bytes` - max `.index` file size
+- `bytes_per_index` - distance between index entries (critical tuning parameter)
+  - Smaller (e.g., 4KB): faster reads, more memory
+  - Larger (e.g., 16KB): less memory, slower reads
 
-### `log_config: OnDiskLogConfig`
+**Size Limits:**
+- `key_max_size_bytes` - max key size
+- `value_max_size_bytes` - max value size
 
-*   `log_file_max_size_bytes: u64`: The maximum size of a segment's `.log` file. When this size is reached, the segment is rolled over. 
-    *   **Implications**: A larger size results in fewer, larger segment files, which can reduce file management overhead. A smaller size allows for more granular data retention and faster cleanup, but may result in a larger number of open file handles.
-
-*   `key_max_size_bytes: u64`, `value_max_size_bytes: u64`: These set hard limits on the size of record keys and values. Writes exceeding these limits will fail.
-
-### `index_config: OnDiskIndexConfig`
-
-*   `index_file_max_size_bytes: u64`: The maximum size of a segment's `.index` file. This, along with the 12-byte size of each index entry, determines the maximum number of index entries per segment.
-
-*   `bytes_per_index: u64`: This is the most critical parameter for tuning read performance versus memory/disk usage.
-    *   **Description**: It controls the density of the sparse index. An index entry is created approximately every `bytes_per_index` bytes written to the log.
-    *   **Implications**:
-        *   A **smaller value** (e.g., `4096`) creates a more dense index. This increases the size of the `.index` file and memory usage, but reduces read latency because the system needs to scan less data to find a record.
-        *   A **larger value** (e.g., `16384`) creates a more sparse index. This reduces the size of the `.index` file and memory usage, but increases read latency because the system may need to scan more data on average.
-
-## Example Configuration
-
-This example configures the log for a high-throughput scenario with small records, where read latency is less critical than minimizing index size.
-
+### Example: High-Throughput Config
 ```zig
-const log_config = LogConfig{
+const config = LogConfig{
     .segment_config = SegmentConfig{
-        .log_config = OnDiskLog.OnDiskLogConfig{
-            .log_file_max_size_bytes = 1024 * 1024 * 1024, // 1 GB segments
+        .log_config = .{
+            .log_file_max_size_bytes = 1024 * 1024 * 1024, // 1 GB
         },
-        .index_config = LogIndex.OnDiskIndexConfig{
-            .index_file_max_size_bytes = 5 * 1024 * 1024, // 5 MB index
-            .bytes_per_index = 16384, // 16 KB between index entries
+        .index_config = .{
+            .index_file_max_size_bytes = 5 * 1024 * 1024, // 5 MB
+            .bytes_per_index = 16384, // 16 KB (sparse)
         },
     },
 };
 ```
+
+## Cluster Configuration
+
+### File Format
+Text-based, whitespace-tolerant. Comments start with `#`.
+
+```
+# Node definitions
+node <id> <address> <port> <role>
+
+# Replication settings
+quorum <size>
+timeout <ms>
+max_lag <entries>
+heartbeat <ms>
+```
+
+### Node Configuration
+**Format:** `node <id> <address> <port> <role>`
+
+- `id` - unique node identifier
+- `address` - IP address
+- `port` - TCP port
+- `role` - `leader` or `follower`
+
+**Rules:**
+- Exactly one leader required
+- All node IDs must be unique
+- At least one node required
+
+### Replication Configuration
+
+**quorum <size>**
+- Number of nodes that must ack writes
+- Must be > node_count / 2 (majority)
+- Cannot exceed total node count
+
+**timeout <ms>**
+- Follower response timeout
+- Used for detecting failed followers
+
+**max_lag <entries>**
+- Max offset lag before follower marked out-of-sync
+- Smaller = tighter ISR, more repairs
+
+**heartbeat <ms>**
+- Interval between leader heartbeats
+- Typically 2000ms
+
+**Additional (optional):**
+- `repair_batch_size` - entries per repair batch (default: 100)
+- `inline_catchup_threshold` - max entries for inline streaming (default: 10)
+
+### Example: 3-Node Cluster
+```
+# Cluster configuration
+node 1 127.0.0.1 9001 leader
+node 2 127.0.0.1 9002 follower
+node 3 127.0.0.1 9003 follower
+
+quorum 2
+timeout 5000
+max_lag 100
+heartbeat 2000
+```
+
+This creates:
+- 1 leader, 2 followers
+- Quorum of 2 (majority)
+- 5-second timeout
+- ISR threshold: 100 entries lag
+- 2-second heartbeat interval
+
+## Validation
+
+Cluster config is validated on parse:
+- At least one node
+- Exactly one leader
+- Valid quorum size (majority)
+- Unique node IDs
+
+Invalid configs are rejected with descriptive errors.
