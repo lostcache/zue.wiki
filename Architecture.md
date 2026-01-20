@@ -4,20 +4,66 @@
 
 Zue uses a leader-follower architecture with quorum-based replication.
 
+### Cluster Topology
+
 ```
-                     ┌─────────┐
-                     │ Clients │
-                     └────┬────┘
-                          │
-              ┌───────────┼───────────┐
-              ▼           ▼           ▼
-         ┌────────┐  ┌────────┐  ┌────────┐
-         │ Leader │──│Follower│──│Follower│
-         └───┬────┘  └───┬────┘  └───┬────┘
-             │           │           │
-         ┌───┴───┐   ┌───┴───┐   ┌───┴───┐
-         │  Log  │   │  Log  │   │  Log  │
-         └───────┘   └───────┘   └───────┘
+                     ┌───────────────┐
+                     │    Clients    │
+                     └───────┬───────┘
+                             │ (Write / Read)
+                             ▼
+                  ┌──────────────────────┐
+                  │      Leader Node     │
+                  │  (Handles Writes)    │
+                  └──────────┬───────────┘
+          (Replicate)        │        (Replicate)
+       ┌─────────────────────┼─────────────────────┐
+       ▼                     ▼                     ▼
+┌──────────────┐      ┌──────────────┐      ┌──────────────┐
+│ Follower Node│      │ Follower Node│      │ Follower Node│
+│   (Replica)  │      │   (Replica)  │      │   (Replica)  │
+└──────────────┘      └──────────────┘      └──────────────┘
+```
+
+### Node Internal Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                       Zue Server Node                       │
+│                                                             │
+│  ┌──────────────────────┐       ┌──────────────────────┐    │
+│  │   Network Layer      │<----->│      Event Loop      │    │
+│  │ (src/network/*.zig)  │       │ (src/event_loop.zig) │    │
+│  │  - Protocol Parsing  │       │  - epoll / kqueue    │    │
+│  │  - Connection Mgmt   │       └──────────────────────┘    │
+│  └──────────┬───────────┘                                   │
+│             │                                               │
+│             ▼                                               │
+│  ┌──────────────────────┐                                   │
+│  │  Replication Logic   │                                   │
+│  │ (src/replication/*)  │                                   │
+│  │                      │                                   │
+│  │ [Leader Role]        │ OR    [Follower Role]             │
+│  │ - follower_tracker   │       - Validates continuity      │
+│  │ - quorum consensus   │       - Syncs to disk             │
+│  └──────────┬───────────┘                                   │
+│             │                                               │
+│             ▼                                               │
+│  ┌───────────────────────────────────────────────────────┐  │
+│  │                   Storage Engine                      │  │
+│  │                   (src/log/*.zig)                     │  │
+│  │                                                       │  │
+│  │   ┌─────────────┐   ┌─────────────┐   ┌─────────────┐ │  │
+│  │   │     Log     │──►│   Segment   │──►│   Segment   │ │  │
+│  │   │  (Manager)  │   │  (Active)   │   │  (Sealed)   │ │  │
+│  │   └─────────────┘   └──────┬──────┘   └──────┬──────┘ │  │
+│  └────────────────────────────┼─────────────────┼────────┘  │
+└───────────────────────────────┼─────────────────┼───────────┘
+                                ▼                 ▼
+                        ┌──────────────┐   ┌──────────────┐
+   Disk Files           │ .log (Data)  │   │ .log (Data)  │
+   (mmap)               │ .index (Idx) │   │ .index (Idx) │
+                        └──────────────┘   └──────────────┘
 ```
 
 ## Components
